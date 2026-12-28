@@ -18,9 +18,6 @@ enum class RemovalTarget(val label: String, val classes: IntArray) {
         /** Everything that drives or rolls. */
         val FAHRZEUGE = setOf(AUTOS, BUSSE, MOTORRAEDER, FAHRRAEDER, ZUEGE)
 
-        /** Side mode "Objekte ausblenden": people and every vehicle disappear from the photo. */
-        val STANDARD_AUSBLENDEN = setOf(PERSONEN) + FAHRZEUGE
-
         /** 256-entry lookup: VOC label -> true if it belongs to one of [targets]. */
         fun lookup(targets: Set<RemovalTarget>): BooleanArray {
             val t = BooleanArray(256)
@@ -31,4 +28,13 @@ enum class RemovalTarget(val label: String, val classes: IntArray) {
         /** Reverse lookup used to count what the camera sees. */
         fun forClass(c: Int): RemovalTarget? = entries.firstOrNull { c in it.classes }
     }
+}
+
+/** The three switches on the screen: each stays in the photo or is removed from it. */
+enum class ObjectGroup(val label: String, val targets: Set<RemovalTarget>) {
+    MENSCHEN("Menschen", setOf(RemovalTarget.PERSONEN)),
+    TIERE("Tiere", setOf(RemovalTarget.TIERE)),
+    AUTOS("Autos", RemovalTarget.FAHRZEUGE);
+
+    fun isIn(chosen: Set<RemovalTarget>) = targets.any { it in chosen }
 }

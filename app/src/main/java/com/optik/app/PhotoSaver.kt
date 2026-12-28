@@ -3,15 +3,19 @@ package com.optik.app
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
+import com.optik.app.agents.DetailAgent
+import com.optik.app.agents.Pixels
+import com.optik.app.agents.SharpenAgent
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Saves photos into the phone gallery under Pictures/Optik, keeping the camera's EXIF data. */
+/** Saves photos into the phone gallery under Pictures/OPTIKKI, keeping the camera's EXIF data. */
 object PhotoSaver {
 
     private val EXIF_TAGS = listOf(
@@ -47,14 +51,22 @@ object PhotoSaver {
     )
 
     fun newName(): String =
-        "OPTIK_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".jpg"
+        "OPTIKKI_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".jpg"
 
     /** Writes [bitmap] as JPEG, copies EXIF from [exifSource] and publishes it to the gallery. */
     fun saveProcessed(
         context: Context, bitmap: Bitmap, exifSource: File, workDir: File,
-        upright: Boolean = false, software: String = "Optik (Schärfe-Agent)",
+        upright: Boolean = false, software: String = "OPTIKKI",
     ): Uri {
         val out = File(workDir, "processed_${System.nanoTime()}.jpg")
+        return try {
+            writeJpeg(bitmap, exifSource, out, upright, software)
+            publish(context, out)
+        } finally { out.delete() }
+    }
+
+    /** Writes [bitmap] to [out] with the EXIF data of [exifSource]. */
+    fun writeJpeg(bitmap: Bitmap, exifSource: File, out: File, upright: Boolean, software: String = "OPTIKKI") {
         out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
         val src = ExifInterface(exifSource.absolutePath)
         val dst = ExifInterface(out.absolutePath)
@@ -63,15 +75,70 @@ object PhotoSaver {
         if (upright) dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         dst.setAttribute(ExifInterface.TAG_SOFTWARE, software)
         dst.saveAttributes()
-        return try { publish(context, out) } finally { out.delete() }
     }
+
+    /** The centre of a photo, 1/[zoom] of its width and height (not rotated). */
+    fun decodeCentre(file: File, zoom: Float): Bitmap {
+        val raw = BitmapFactory.decodeFile(file.absolutePath)
+            ?: throw IllegalStateException("Foto konnte nicht gelesen werden")
+        if (zoom <= 1.01f) return raw
+        val w = (raw.width / zoom).toInt()
+        val h = (raw.height / zoom).toInt()
+        val cut = Bitmap.createBitmap(raw, (raw.width - w) / 2, (raw.height - h) / 2, w, h)
+        if (cut !== raw) raw.recycle()
+        return cut
+    }
+
+    /**
+     * Lets the AI redraw [file] (its centre when [zoom] > 1) and replaces the gallery photo [uri].
+     * Without the AI model the classic filter is used. Returns false if the photo was left as it is.
+     */
+    fun enhance(context: Context, file: File, uri: Uri, zoom: Float, upright: Boolean, progress: (Int) -> Unit): Boolean {
+        var bmp = decodeCentre(file, zoom)
+        val out = File(context.cacheDir, "ai_${System.nanoTime()}.jpg")
+        try {
+            val agent = DetailAgent.get(context)
+            // Zoomed sections grow up to 4x, but never beyond the size of a normal photo.
+            val grow = when {
+                zoom > 1.01f -> minOf(zoom, DetailAgent.SCALE.toFloat())
+                maxOf(bmp.width, bmp.height) < 3000 -> minOf(3000f / maxOf(bmp.width, bmp.height), 2f)
+                else -> 1f
+            }
+            val w = (bmp.width * grow).toInt()
+            val h = (bmp.height * grow).toInt()
+            if (agent != null) {
+                val src = Pixels(bmp.width, bmp.height, IntArray(bmp.width * bmp.height))
+                bmp.getPixels(src.data, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                bmp.recycle()
+                val r = agent.enhance(src, w, h, AI_BUDGET_MS, progress).pixels
+                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bmp.setPixels(r.data, 0, w, 0, 0, w, h)
+                SharpenAgent.process(bmp, clarityOnly = true)
+            } else {
+                val big = Bitmap.createScaledBitmap(bmp, w, h, true).copy(Bitmap.Config.ARGB_8888, true)
+                bmp.recycle()
+                bmp = big
+                SharpenAgent.process(bmp)
+            }
+            writeJpeg(bmp, file, out, upright)
+            context.contentResolver.openOutputStream(uri, "wt")?.use { os -> out.inputStream().use { it.copyTo(os) } }
+                ?: return false
+            return true
+        } finally {
+            bmp.recycle()
+            out.delete()
+        }
+    }
+
+    /** Rough limit for one photo; slower phones get a smaller working size instead of a longer wait. */
+    private const val AI_BUDGET_MS = 25_000L
 
     /** Publishes an unmodified camera JPEG to the gallery. */
     fun publish(context: Context, file: File): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, newName())
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Optik")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/OPTIKKI")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val resolver = context.contentResolver

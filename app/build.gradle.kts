@@ -8,19 +8,28 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.optik.app"
+        applicationId = "com.optikki.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         // Only 64-bit ARM (every phone of the last years): keeps the APK smaller with the AI libraries.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
+    // Fixed test key: every new version installs over the old one. Not for the Play Store.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("optikki-test.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so the APK installs directly for testing.
+            // Signed with the test key so the APK installs directly for testing.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -33,6 +42,10 @@ android {
     }
     buildFeatures {
         viewBinding = true
+    }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.maxHeapSize = "3g" }
     }
     // AI models are read straight from the APK: keep them uncompressed.
     androidResources {
@@ -60,4 +73,9 @@ dependencies {
     // Offline AI: object segmentation (MediaPipe + DeepLab v3) and inpainting (ONNX Runtime + LaMa)
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    // Same AI runtime for the PC, so the sharpening/zoom agent is tested with the real model.
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.20.0")
 }

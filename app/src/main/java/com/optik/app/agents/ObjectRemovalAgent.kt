@@ -43,6 +43,7 @@ class ObjectRemovalAgent(
         shots: List<File>,
         targets: Set<RemovalTarget>,
         maxSide: Int = 2560,
+        zoom: Float = 1f,
         status: (String) -> Unit = {},
     ): Result {
         require(shots.isNotEmpty())
@@ -54,7 +55,7 @@ class ObjectRemovalAgent(
         var h = 0
         shots.forEachIndexed { idx, file ->
             status("KI erkennt Objekte (${idx + 1}/${shots.size}) …")
-            var bmp = decodeUpright(file, maxSide)
+            var bmp = decodeUpright(file, maxSide, zoom)
             if (idx == 0) { w = bmp.width; h = bmp.height }
             if (bmp.width != w || bmp.height != h) {
                 bmp = Bitmap.createScaledBitmap(bmp, w, h, true).also { bmp.recycle() }
@@ -221,12 +222,12 @@ class ObjectRemovalAgent(
     }
 
     companion object {
-        /** Decodes a camera JPEG, downscaled to [maxSide] and rotated upright (EXIF). */
-        fun decodeUpright(file: File, maxSide: Int): Bitmap {
+        /** Decodes a camera JPEG (its centre, enlarged by [zoom]), at most [maxSide], upright (EXIF). */
+        fun decodeUpright(file: File, maxSide: Int, zoom: Float = 1f): Bitmap {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+            while (max(bounds.outWidth, bounds.outHeight) / zoom / (sample * 2) >= maxSide) sample *= 2
             val raw = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
                 inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888
             }) ?: throw IllegalStateException("Foto konnte nicht gelesen werden")
@@ -237,10 +238,12 @@ class ObjectRemovalAgent(
                 ExifInterface.ORIENTATION_ROTATE_270 -> 270f
                 else -> 0f
             }
-            val scale = min(1f, maxSide.toFloat() / max(raw.width, raw.height))
-            if (deg == 0f && scale >= 1f) return raw
+            val scale = min(1f, maxSide.toFloat() * zoom / max(raw.width, raw.height))
+            if (deg == 0f && scale >= 1f && zoom <= 1f) return raw
+            val cw = (raw.width / zoom).toInt()
+            val ch = (raw.height / zoom).toInt()
             val m = Matrix().apply { postScale(scale, scale); postRotate(deg) }
-            val out = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+            val out = Bitmap.createBitmap(raw, (raw.width - cw) / 2, (raw.height - ch) / 2, cw, ch, m, true)
             if (out !== raw) raw.recycle()
             return out
         }

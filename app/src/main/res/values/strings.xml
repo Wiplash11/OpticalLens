@@ -1,16 +1,19 @@
 <resources>
-    <string name="app_name">Optik</string>
-    <string name="permission_needed">Optik braucht Zugriff auf die Kamera.</string>
+    <string name="app_name">OPTIKKI</string>
+    <string name="permission_needed">OPTIKKI braucht Zugriff auf die Kamera.</string>
     <string name="shutter">Foto aufnehmen</string>
     <string name="last_photo">Letztes Foto öffnen</string>
     <string name="grid">Raster</string>
     <string name="side_light_on">Licht\nautomatisch</string>
     <string name="side_light_off">Licht\naus</string>
-    <string name="side_objects_show">Objekte\nanzeigen</string>
-    <string name="side_objects_hide">Objekte\nausblenden</string>
-    <string name="panel_title">Was soll weg?</string>
+    <string name="side_objects_show">Objekte\nbleiben</string>
+    <string name="side_objects_hide">Objekte\nweg</string>
+    <string name="panel_title">Objekte im Foto</string>
+    <string name="panel_each">Einzeln wählen:</string>
+    <string name="objects_keep">Behalten</string>
+    <string name="objects_remove">Entfernen</string>
     <string name="mic_idle">Ansagen</string>
     <string name="mic_listening">Ich höre zu …</string>
     <string name="voice_hint">Sag z. B. „Autos weg, Leute weg“ oder „Alles weg und Foto“.</string>
-    <string name="mic_needed">Für Sprachbefehle braucht Optik das Mikrofon.</string>
+    <string name="mic_needed">Für Sprachbefehle braucht OPTIKKI das Mikrofon.</string>
 </resources>

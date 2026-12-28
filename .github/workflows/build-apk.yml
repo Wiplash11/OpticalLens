@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write # creates the release with the APK
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -34,13 +37,23 @@ jobs:
               https://storage.googleapis.com/mediapipe-models/image_segmenter/deeplab_v3/float32/1/deeplab_v3.tflite
           fi
           ls -la app/src/main/assets/models
-      - name: Build debug APK
+      - name: Test
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Optik-debug.apk
+          ./gradlew --no-daemon testDebugUnitTest
+      - name: Build APK
+        run: |
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk OPTIKKI.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Optik-APK
-          path: Optik-debug.apk
+          name: OPTIKKI-APK
+          path: OPTIKKI.apk
+      - name: Publish release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          gh release create "v$V-${{ github.run_number }}" OPTIKKI.apk --target "$GITHUB_SHA" \
+            --title "OPTIKKI $V" --notes "OPTIKKI.apk herunterladen und auf dem Handy installieren (Android 10 oder neuer, 64 Bit)."

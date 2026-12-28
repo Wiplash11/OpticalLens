@@ -7,7 +7,9 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Sharpening agent: works on the finished photo, fully offline on the phone.
+ * Classic part of the sharpening: picks the best frame of a series and lifts flat, hazy pictures.
+ * The real sharpening is done by [DetailAgent]; the filter below only steps in if that model
+ * cannot run on a phone. It works on the finished photo, fully offline on the phone.
  *
  *  1. Burst selection: if several frames were shot, keep the sharpest one.
  *  2. Adaptive sharpening: measures how soft the photo is and sharpens only as much as needed
@@ -62,7 +64,7 @@ object SharpenAgent {
     }
 
     /** Sharpens a mutable ARGB_8888 bitmap in place (also used after object removal). */
-    fun process(bmp: Bitmap): Result {
+    fun process(bmp: Bitmap, clarityOnly: Boolean = false): Result {
 
         // Measure on a small copy, scaled to a common size so thresholds don't depend on megapixels.
         val small = Bitmap.createScaledBitmap(bmp, 1024, (1024f * bmp.height / bmp.width).toInt(), true)
@@ -71,8 +73,10 @@ object SharpenAgent {
 
         // softness 0 (crisp) .. 1 (very soft)
         val softness = (1f - (lapVar / 900f)).coerceIn(0f, 1f)
-        val amount = 0.35f + 0.9f * softness              // 0.35 .. 1.25
+        val amount = if (clarityOnly) 0f else 0.35f + 0.9f * softness              // 0.35 .. 1.25
         val clarity = if (contrast < 42f) ((42f - contrast) / 42f * 0.6f).coerceIn(0f, 0.45f) else 0f
+
+        if (clarityOnly && clarity == 0f) return Result(bmp, softness, amount, clarity)
 
         val w = bmp.width
         val h = bmp.height

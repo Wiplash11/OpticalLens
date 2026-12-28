@@ -31,6 +31,7 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -39,6 +40,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.lifecycleScope
+import com.optik.app.agents.DetailAgent
 import com.optik.app.agents.ExposureAgent
 import com.optik.app.agents.FocusAgent
 import com.optik.app.agents.FrameAnalyzer
@@ -47,6 +49,7 @@ import com.optik.app.agents.InpaintAgent
 import com.optik.app.agents.ObjectRemovalAgent
 import com.optik.app.agents.SegmentAgent
 import com.optik.app.agents.VoiceAgent
+import com.optik.app.removal.ObjectGroup
 import com.optik.app.removal.RemovalTarget
 import com.optik.app.removal.VoiceCommand
 import com.optik.app.agents.SharpenAgent
@@ -60,8 +63,16 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
@@ -86,14 +97,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var orientationListener: OrientationEventListener
     private var controlAngle = 0f
 
-    // --- KI object removal ("Leerfegen") ---
+    // --- KI object removal ("Entfernen") ---
     private val removalTargets = linkedSetOf<RemovalTarget>()
     private var liveSegmenter: SegmentAgent? = null
     private var captureSegmenter: SegmentAgent? = null
     private var inpainter: InpaintAgent? = null
     private lateinit var voice: VoiceAgent
     private var lastLiveSeg = 0L
-    private val toggles = mutableMapOf<RemovalTarget, TextView>()
+    private val toggles = mutableMapOf<ObjectGroup, TextView>()
+    private var lastChoice: Set<RemovalTarget> = RemovalTarget.entries.toSet()
+
+    // --- KI-Zoom: goes on where the camera's own zoom ends ---
+    private var minZoom = 1f
+    private var cameraMaxZoom = 1f
+    private var totalZoom = 1f
+    /** Extra enlargement by the AI on top of the camera (1 = none). */
+    private val aiZoom get() = (totalZoom / cameraMaxZoom).coerceAtLeast(1f)
+    private val maxZoom get() = cameraMaxZoom * AI_ZOOM
+    private var aiJobs = 0
 
     private val micPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -122,6 +143,8 @@ class MainActivity : AppCompatActivity() {
         analysisExecutor = Executors.newSingleThreadExecutor()
 
         setupControls()
+        // TextureView mode: the live picture can be enlarged beyond the camera zoom.
+        b.previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         setupRemoval()
         setupOrientation()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -248,30 +271,53 @@ class MainActivity : AppCompatActivity() {
 
     private fun observeZoom(cam: Camera) {
         cam.cameraInfo.zoomState.observe(this) { z ->
-            if (presetViews.isEmpty()) buildZoomPresets(z.minZoomRatio, z.maxZoomRatio)
-            b.zoomLabel.text = formatZoom(z.zoomRatio)
-            if (!b.zoomSlider.isPressed) b.zoomSlider.value = z.linearZoom.coerceIn(0f, 1f)
-            val nearest = presetViews.minByOrNull { kotlin.math.abs(it.first - z.zoomRatio) }
-            presetViews.forEach { (r, v) -> v.isSelected = v == nearest?.second && kotlin.math.abs(r - z.zoomRatio) < 0.05f * r }
-            if (kotlin.math.abs(z.zoomRatio - lastZoom) > 0.15f * lastZoom) {
-                lastZoom = z.zoomRatio
-                focusAgent?.onZoomChanged()
+            if (presetViews.isEmpty()) {
+                minZoom = z.minZoomRatio
+                cameraMaxZoom = z.maxZoomRatio
+                totalZoom = z.zoomRatio
+                buildZoomPresets()
+                showZoom()
             }
         }
     }
 
-    private fun buildZoomPresets(min: Float, max: Float) {
+    /** One zoom for the user: the camera zooms as far as it can, the AI does the rest. */
+    private fun setZoom(ratio: Float) {
+        val cam = camera ?: return
+        totalZoom = ratio.coerceIn(minZoom, maxZoom)
+        cam.cameraControl.setZoomRatio(totalZoom.coerceAtMost(cameraMaxZoom))
+        b.previewView.scaleX = aiZoom
+        b.previewView.scaleY = aiZoom
+        if (abs(totalZoom - lastZoom) > 0.15f * lastZoom) {
+            lastZoom = totalZoom
+            focusAgent?.onZoomChanged()
+        }
+        showZoom()
+    }
+
+    private fun showZoom() {
+        b.zoomLabel.text = if (aiZoom > 1.01f) "KI-Zoom ${formatZoom(totalZoom)}" else formatZoom(totalZoom)
+        if (!b.zoomSlider.isPressed) b.zoomSlider.value = zoomToSlider(totalZoom)
+        val nearest = presetViews.minByOrNull { abs(it.first - totalZoom) }
+        presetViews.forEach { (r, v) -> v.isSelected = v == nearest?.second && abs(r - totalZoom) < 0.05f * r }
+    }
+
+    // Every slider step feels the same: from 1x to 2x is as far as from 10x to 20x.
+    private fun zoomToSlider(z: Float) = (ln(z / minZoom) / ln(maxZoom / minZoom)).coerceIn(0f, 1f)
+    private fun sliderToZoom(v: Float) = minZoom * (maxZoom / minZoom).pow(v)
+
+    private fun buildZoomPresets() {
         val candidates = mutableListOf<Float>()
-        if (min < 0.95f) candidates += min
-        candidates += listOf(1f, 2f, 5f, 10f, 30f, 100f).filter { it <= max * 1.001f }
-        if (max > candidates.last() * 1.25f) candidates += max
-        val chosen = if (candidates.size > 6) candidates.take(5) + max else candidates
+        if (minZoom < 0.95f) candidates += minZoom
+        candidates += listOf(1f, 2f, 5f, 10f, 30f, 100f).filter { it <= cameraMaxZoom * 1.001f }
+        val chosen = candidates.take(5) + maxZoom
         b.zoomPresets.removeAllViews()
         presetViews.clear()
         for (r in chosen) {
             val tv = layoutInflater.inflate(R.layout.zoom_preset, b.zoomPresets, false) as TextView
-            tv.text = if (r == max && r > 10f) "MAX" else formatPreset(r)
-            tv.setOnClickListener { camera?.cameraControl?.setZoomRatio(r) }
+            tv.text = if (r == maxZoom) "KI\n${formatPreset(r)}" else formatPreset(r)
+            if (r == maxZoom) tv.textSize = 11f
+            tv.setOnClickListener { setZoom(r) }
             tv.rotation = controlAngle
             b.zoomPresets.addView(tv)
             presetViews += r to tv
@@ -279,7 +325,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun formatPreset(r: Float) =
-        if (r < 1f) String.format(Locale.US, "%.1f", r) else "${r.toInt()}×"
+        if (r < 1f) String.format(Locale.US, "%.1f", r) else "${r.roundToInt()}×"
 
     private fun formatZoom(r: Float) =
         if (r < 10f) String.format(Locale.US, "%.1f×", r) else String.format(Locale.US, "%.0f×", r)
@@ -289,30 +335,34 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("ClickableViewAccessibility")
     private fun setupControls() {
         b.zoomSlider.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) camera?.cameraControl?.setLinearZoom(value)
+            if (fromUser) setZoom(sliderToZoom(value))
         }
 
         val scale = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
-                val cam = camera ?: return false
-                val z = cam.cameraInfo.zoomState.value ?: return false
-                val next = (z.zoomRatio * d.scaleFactor).coerceIn(z.minZoomRatio, z.maxZoomRatio)
-                cam.cameraControl.setZoomRatio(next)
+                setZoom(totalZoom * d.scaleFactor)
                 return true
             }
         })
         val taps = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                val nx = e.x / b.previewView.width
-                val ny = e.y / b.previewView.height
+                if (b.removalPanel.visibility == View.VISIBLE) {
+                    b.removalPanel.visibility = View.GONE
+                    return true
+                }
+                val u = e.x / b.overlay.width
+                val v = e.y / b.overlay.height
+                // The enlarged live picture shows only the centre of what the camera sees.
+                val nx = 0.5f + (u - 0.5f) / aiZoom
+                val ny = 0.5f + (v - 0.5f) / aiZoom
                 focusAgent?.tapFocus(nx, ny)
                 analyzer.regionCenterX = nx
                 analyzer.regionCenterY = ny
-                b.overlay.showFocusRing(nx, ny, getColor(R.color.agent_busy), 2000)
+                b.overlay.showFocusRing(u, v, getColor(R.color.agent_busy), 2000)
                 return true
             }
         })
-        b.previewView.setOnTouchListener { _, ev ->
+        b.overlay.setOnTouchListener { _, ev ->
             scale.onTouchEvent(ev)
             if (!scale.isInProgress) taps.onTouchEvent(ev)
             true
@@ -351,13 +401,13 @@ class MainActivity : AppCompatActivity() {
                 if (fa.state == FocusAgent.State.SHARP) getColor(R.color.agent_on) else getColor(R.color.agent_busy)
             )
         }
-        if (!capturing) b.statusText.text = liveStatus(s)
+        if (!capturing && System.currentTimeMillis() > aiTextUntil && aiJobs == 0) b.statusText.text = liveStatus(s)
         refreshChips()
     }
 
     private fun liveStatus(s: FrameStats): String = when {
-        removalTargets.isNotEmpty() && s.motion > 0.03f -> "Leerfegen: Handy ruhig halten"
-        removalTargets.isNotEmpty() -> "Leerfegen: " + removalTargets.joinToString(", ") { it.label }
+        removalTargets.isNotEmpty() && s.motion > 0.03f -> "Entfernen: Handy ruhig halten"
+        removalTargets.isNotEmpty() -> "Wird entfernt: " + removalNames()
         s.motion > 0.03f && lastZoom >= 3f -> "Ruhig halten: starker Zoom"
         s.motion > 0.03f -> "Bewegung erkannt"
         exposureAgent?.enabled == true && s.brightness < 0.2f -> "Zu dunkel: Licht-Agent hellt auf"
@@ -375,11 +425,11 @@ class MainActivity : AppCompatActivity() {
         })
         setChip(b.chipLight, ea?.label() ?: "Licht", when {
             ea == null || !ea.enabled -> R.color.agent_off
-            kotlin.math.abs(ea.currentEv) > 0.05f -> R.color.agent_busy
+            abs(ea.currentEv) > 0.05f -> R.color.agent_busy
             else -> R.color.agent_on
         })
         val pct = ((fa?.sharpnessRatio ?: 0f) * 100).toInt()
-        setChip(b.chipSharp, if (sharpenEnabled) "Schärfe $pct%" else "Schärfe aus",
+        setChip(b.chipSharp, if (sharpenEnabled) "KI-Schärfe $pct%" else "KI-Schärfe aus",
             if (sharpenEnabled) R.color.agent_on else R.color.agent_off)
     }
 
@@ -429,28 +479,20 @@ class MainActivity : AppCompatActivity() {
                 b.statusText.text = if (count > 1) "Serie: $count Bilder …" else "Aufnahme …"
                 repeat(count) { shots += shoot(capture) }
 
-                // 4. Sharpening agent: pick the sharpest frame, then sharpen it offline.
-                val uri = withContext(Dispatchers.Default) {
+                // 4. Keep the sharpest frame. The photo is in the gallery at once; the AI then
+                //    sharpens it in the background and replaces it, so the next shot can be taken.
+                val zoom = aiZoom
+                val needsAi = sharpenEnabled || zoom > 1.01f
+                val (uri, work) = withContext(Dispatchers.Default) {
                     val best = if (shots.size > 1) shots.maxBy { SharpenAgent.score(it) } else shots.first()
-                    if (!sharpenEnabled) {
-                        PhotoSaver.publish(this@MainActivity, best)
-                    } else {
-                        withContext(Dispatchers.Main) { b.statusText.text = "Schärfe-Agent arbeitet …" }
-                        try {
-                            val r = SharpenAgent.process(best)
-                            val u = PhotoSaver.saveProcessed(this@MainActivity, r.bitmap, best, cacheDir)
-                            r.bitmap.recycle()
-                            u
-                        } catch (oom: OutOfMemoryError) {
-                            // Very large sensor: keep the best original rather than losing the photo.
-                            PhotoSaver.publish(this@MainActivity, best)
-                        }
-                    }
+                    val saved = if (zoom > 1.01f) saveSection(best, zoom) else PhotoSaver.publish(this@MainActivity, best)
+                    if (needsAi) shots.remove(best) // now belongs to the AI job
+                    saved to best
                 }
                 lastPhoto = uri
                 showThumbnail(uri)
-                val format = if (isLandscape) "Querformat" else "Hochformat"
-                b.statusText.text = if (count > 1) "Gespeichert ($format): schärfstes von $count Bildern" else "Gespeichert ($format)"
+                if (needsAi) enhanceInBackground(work, uri, zoom, upright = false)
+                else b.statusText.text = "Gespeichert"
             } catch (e: Exception) {
                 b.statusText.text = "Fehler: ${e.message}"
             } finally {
@@ -460,6 +502,46 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    /** Saves the enlarged section as it is, until the AI version replaces it. */
+    private fun saveSection(file: File, zoom: Float): Uri {
+        val bmp = PhotoSaver.decodeCentre(file, zoom)
+        return try { PhotoSaver.saveProcessed(this, bmp, file, cacheDir) } finally { bmp.recycle() }
+    }
+
+    /**
+     * AI sharpening and AI zoom of a photo that is already in the gallery. Photos queue up one after
+     * the other; if anything goes wrong the photo in the gallery simply stays as it was taken.
+     */
+    private fun enhanceInBackground(file: File, uri: Uri, zoom: Float, upright: Boolean, doneText: String? = null) {
+        val app = applicationContext
+        aiJobs++
+        aiScope.launch {
+            var ok = false
+            try {
+                aiLock.withLock {
+                    val label = if (zoom > 1.01f) "KI-Zoom" else "KI schärft"
+                    showAi("$label …")
+                    ok = PhotoSaver.enhance(app, file, uri, zoom, upright) { showAi("$label … $it %") }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                file.delete()
+                runOnUiThread { aiJobs-- }
+                if (ok) showAi(doneText ?: "Fertig: Foto von der KI geschärft") else showAi("KI-Schärfen nicht möglich, Foto ist gespeichert")
+                withContext(Dispatchers.Main) { if (ok && !isDestroyed && lastPhoto == uri) showThumbnail(uri) }
+            }
+        }
+    }
+
+    private fun showAi(text: String) = runOnUiThread {
+        if (!capturing && !isDestroyed) {
+            b.statusText.text = text
+            aiTextUntil = System.currentTimeMillis() + 2500
+        }
+    }
+
+    private var aiTextUntil = 0L
 
     private suspend fun shoot(capture: ImageCapture): File = suspendCancellableCoroutine { cont ->
         val file = File(cacheDir, "shot_${System.nanoTime()}.jpg")
@@ -497,28 +579,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupRemoval() {
         voice = VoiceAgent(this)
-        toggles[RemovalTarget.PERSONEN] = b.tPersons
-        toggles[RemovalTarget.AUTOS] = b.tCars
-        toggles[RemovalTarget.BUSSE] = b.tBuses
-        toggles[RemovalTarget.MOTORRAEDER] = b.tMotorbikes
-        toggles[RemovalTarget.FAHRRAEDER] = b.tBikes
-        toggles[RemovalTarget.TIERE] = b.tAnimals
-        toggles.forEach { (t, v) -> v.setOnClickListener { setTargets(toggled(t)) } }
+        toggles[ObjectGroup.MENSCHEN] = b.tPersons
+        toggles[ObjectGroup.TIERE] = b.tAnimals
+        toggles[ObjectGroup.AUTOS] = b.tCars
+        toggles.forEach { (g, v) ->
+            v.setOnClickListener {
+                setTargets(if (g.isIn(removalTargets)) removalTargets - g.targets else removalTargets + g.targets)
+            }
+        }
+        b.btnKeep.setOnClickListener { setTargets(emptySet()) }
+        b.btnRemove.setOnClickListener { setTargets(lastChoice) }
 
         // Modus oben "Licht": the light agent brightens/darkens on its own, or is switched off.
         b.btnLight.setOnClickListener { toggleAutoLight() }
 
-        // Modus unten "Objekte": tap switches between showing people + cars (they stay in the
-        // photo) and hiding them (they are removed from the photo). Long press opens the
-        // detailed choice (also buses, bikes, animals) and the voice commands.
+        // Modus unten "Objekte": opens the choice "keep or remove" for people, animals and cars.
         b.btnObjects.setOnClickListener {
-            setTargets(if (removalTargets.isEmpty()) RemovalTarget.STANDARD_AUSBLENDEN else emptySet())
-        }
-        b.btnObjects.setOnLongClickListener {
-            val open = b.removalPanel.visibility != View.VISIBLE
-            b.removalPanel.visibility = if (open) View.VISIBLE else View.GONE
+            b.removalPanel.visibility = if (b.removalPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             refreshRemovalUi()
-            true
         }
         b.micButton.setOnClickListener {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -535,11 +613,13 @@ class MainActivity : AppCompatActivity() {
         refreshRemovalUi()
     }
 
-    private fun toggled(t: RemovalTarget) = if (t in removalTargets) removalTargets - t else removalTargets + t
+    private fun removalNames() = ObjectGroup.entries.filter { it.isIn(removalTargets) }.joinToString(", ") { it.label }
 
-    private fun setTargets(next: Set<RemovalTarget>) {
+    private fun setTargets(choice: Set<RemovalTarget>) {
+        val next = choice.toSet()
         removalTargets.clear()
         removalTargets.addAll(next)
+        if (next.isNotEmpty()) lastChoice = next
         if (next.isEmpty()) {
             b.overlay.setRemovalMask(null)
             b.detectText.text = ""
@@ -549,11 +629,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshRemovalUi() {
-        toggles.forEach { (t, v) -> v.isSelected = t in removalTargets }
+        toggles.forEach { (g, v) ->
+            val gone = g.isIn(removalTargets)
+            v.isSelected = gone
+            v.text = "${g.label}: ${if (gone) "weg" else "bleiben"}"
+        }
+        b.btnKeep.isSelected = removalTargets.isEmpty()
+        b.btnRemove.isSelected = removalTargets.isNotEmpty()
         b.btnObjects.isSelected = removalTargets.isNotEmpty()
         b.btnObjects.setText(if (removalTargets.isEmpty()) R.string.side_objects_show else R.string.side_objects_hide)
         if (!capturing && removalTargets.isNotEmpty()) {
-            b.statusText.text = "Leerfegen: " + removalTargets.joinToString(", ") { it.label }
+            b.statusText.text = "Wird entfernt: " + removalNames()
         }
         if (liveSegmenter == null && removalTargets.isNotEmpty() && !SegmentAgent.isAvailable(this)) {
             b.detectText.text = "KI-Modell fehlt in dieser App-Version"
@@ -594,7 +680,7 @@ class MainActivity : AppCompatActivity() {
                     else -> (removalTargets + cmd.add) - cmd.remove
                 }
                 setTargets(next)
-                b.voiceText.text = "„$text“ → " + if (next.isEmpty()) "nichts wird entfernt" else next.joinToString(", ") { it.label } + " weg"
+                b.voiceText.text = "„$text“ → " + if (next.isEmpty()) "nichts wird entfernt" else removalNames() + " weg"
                 if (cmd.takePhoto) takePhoto()
             }
             override fun onError(message: String) { stopMicUi(); b.voiceText.text = message }
@@ -616,9 +702,13 @@ class MainActivity : AppCompatActivity() {
         lastLiveSeg = now
 
         val raw = image.toBitmap()
-        val sc = 320f / maxOf(raw.width, raw.height)
+        // With AI zoom only the centre is visible: detect in that section.
+        val zoom = aiZoom
+        val cw = (raw.width / zoom).toInt()
+        val ch = (raw.height / zoom).toInt()
+        val sc = 320f / maxOf(cw, ch)
         val m = Matrix().apply { postScale(sc, sc); postRotate(image.imageInfo.rotationDegrees.toFloat()) }
-        val upright = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+        val upright = Bitmap.createBitmap(raw, (raw.width - cw) / 2, (raw.height - ch) / 2, cw, ch, m, true)
         if (upright !== raw) raw.recycle()
         val labels = seg.labels(upright, 320)
         upright.recycle()
@@ -646,7 +736,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Shutter while "Leerfegen" is on: a series over ~3 seconds, then the removal agent
+     * Shutter while "Entfernen" is on: a series over ~3 seconds, then the removal agent
      * (segmentation + background from other frames + LaMa inpainting), then the sharpening agent.
      */
     private fun takeEmptyStreetPhoto(capture: ImageCapture) {
@@ -663,14 +753,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 val count = REMOVAL_FRAMES
                 for (i in 0 until count) {
-                    b.statusText.text = "Leerfegen: ruhig halten … ${i + 1}/$count"
+                    b.statusText.text = "Entfernen: ruhig halten … ${i + 1}/$count"
                     val t0 = System.currentTimeMillis()
                     shots += shoot(capture)
                     val wait = REMOVAL_INTERVAL_MS - (System.currentTimeMillis() - t0)
                     if (wait > 0 && i < count - 1) delay(wait)
                 }
                 b.statusText.text = "KI arbeitet …"
-                val result = withContext(Dispatchers.Default) {
+                val zoom = aiZoom
+                val result = withContext(Dispatchers.Default) { aiLock.withLock {
                     val seg = captureSegmenter ?: SegmentAgent.create(this@MainActivity)?.also { captureSegmenter = it }
                         ?: throw IllegalStateException("KI-Modell für Objekterkennung fehlt")
                     val inp = inpainter ?: run {
@@ -678,20 +769,15 @@ class MainActivity : AppCompatActivity() {
                         InpaintAgent.create(this@MainActivity).also { inpainter = it }
                     }
                     val agent = ObjectRemovalAgent(seg, inp)
-                    val r = agent.process(shots, targets) { msg ->
+                    val r = agent.process(shots, targets, zoom = zoom) { msg ->
                         runOnUiThread { b.statusText.text = msg }
                     }
-                    if (sharpenEnabled) {
-                        runOnUiThread { b.statusText.text = "Schärfe-Agent arbeitet …" }
-                        SharpenAgent.process(r.bitmap)
-                    }
-                    val uri = PhotoSaver.saveProcessed(
-                        this@MainActivity, r.bitmap, shots.first(), cacheDir,
-                        upright = true, software = "Optik (Leerfegen-Agent)",
-                    )
+                    val done = File(cacheDir, "removed_${System.nanoTime()}.jpg")
+                    PhotoSaver.writeJpeg(r.bitmap, shots.first(), done, upright = true, software = "OPTIKKI (KI-Entfernen)")
                     r.bitmap.recycle()
-                    uri to r
-                }
+                    val uri = PhotoSaver.publish(this@MainActivity, done)
+                    Triple(uri, r, done)
+                } }
                 lastPhoto = result.first
                 showThumbnail(result.first)
                 val r = result.second
@@ -699,12 +785,17 @@ class MainActivity : AppCompatActivity() {
                 val pctPaint = (r.inpaintedShare * 100).toInt()
                 b.statusText.text = when {
                     r.removedShare < 0.002f -> "Gespeichert: nichts zum Entfernen gefunden"
-                    pctPaint == 0 -> "Leergefegt: $pctFrames % echter Hintergrund"
-                    r.inpaintedShare > 0.15f -> "Leergefegt, aber $pctPaint % von KI gemalt: großes Objekt stand still"
-                    else -> "Leergefegt: $pctFrames % echt, $pctPaint % von KI gemalt"
+                    pctPaint == 0 -> "Entfernt: $pctFrames % echter Hintergrund"
+                    r.inpaintedShare > 0.15f -> "Entfernt, aber $pctPaint % von KI gemalt: großes Objekt stand still"
+                    else -> "Entfernt: $pctFrames % echt, $pctPaint % von KI gemalt"
                 }
+                aiTextUntil = System.currentTimeMillis() + 5000
+                if (sharpenEnabled || zoom > 1.01f) {
+                    // The section was already cut out, the AI only has to redraw it in full size.
+                    enhanceInBackground(result.third, result.first, 1f, upright = true, doneText = b.statusText.text.toString())
+                } else result.third.delete()
             } catch (oom: OutOfMemoryError) {
-                b.statusText.text = "Zu wenig Speicher für Leerfegen"
+                b.statusText.text = "Zu wenig Speicher zum Entfernen"
             } catch (e: Exception) {
                 b.statusText.text = "Fehler: ${e.message}"
             } finally {
@@ -717,8 +808,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        /** Frames for "Leerfegen" and their spacing: ~3 s, enough for people to walk out of a spot. */
+        /** Frames for "Entfernen" and their spacing: ~3 s, enough for people to walk out of a spot. */
         private const val REMOVAL_FRAMES = 7
         private const val REMOVAL_INTERVAL_MS = 450L
+
+        /** How far the AI goes beyond the camera's own maximum zoom (the network enlarges 4x). */
+        private const val AI_ZOOM = 4f
+
+        /** AI work goes on when the screen is left; one photo at a time because of memory. */
+        private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private val aiLock = Mutex()
     }
 }

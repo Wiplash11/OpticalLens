@@ -8,3 +8,4 @@ captures/
 
 # big AI model, downloaded by the GitHub build
 app/src/main/assets/models/lama_fp32.onnx
+.kotlin/

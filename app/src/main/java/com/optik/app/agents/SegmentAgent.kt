@@ -192,7 +192,7 @@ class SegmentAgent private constructor(private val segmenter: ImageSegmenter) : 
                 .setOutputConfidenceMasks(false)
                 .build()
             SegmentAgent(ImageSegmenter.createFromOptions(context, options))
-        } catch (e: Exception) {
+        } catch (e: Throwable) { // also a missing native library
             null
         }
     }
