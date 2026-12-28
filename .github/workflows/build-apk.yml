@@ -1,0 +1,46 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      # LaMa inpainting model (Apache-2.0, ~200 MB) is too big for git: fetched at build time.
+      - name: Cache AI models
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/models/lama_fp32.onnx
+          key: lama-fp32-v1
+      - name: Download AI models
+        run: |
+          mkdir -p app/src/main/assets/models
+          if [ ! -s app/src/main/assets/models/lama_fp32.onnx ]; then
+            curl -fL --retry 3 -o app/src/main/assets/models/lama_fp32.onnx \
+              https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx
+          fi
+          if [ ! -s app/src/main/assets/models/deeplab_v3.tflite ]; then
+            curl -fL --retry 3 -o app/src/main/assets/models/deeplab_v3.tflite \
+              https://storage.googleapis.com/mediapipe-models/image_segmenter/deeplab_v3/float32/1/deeplab_v3.tflite
+          fi
+          ls -la app/src/main/assets/models
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Optik-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Optik-APK
+          path: Optik-debug.apk

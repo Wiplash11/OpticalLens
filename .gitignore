@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+
+# big AI model, downloaded by the GitHub build
+app/src/main/assets/models/lama_fp32.onnx

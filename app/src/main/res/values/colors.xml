@@ -1,0 +1,10 @@
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="accent">#FFFFC94A</color>
+    <color name="agent_on">#FF4ADE80</color>
+    <color name="agent_busy">#FFFFC94A</color>
+    <color name="agent_off">#FF8A8F98</color>
+    <color name="scrim">#99000000</color>
+    <color name="ic_bg">#FF0E1116</color>
+</resources>

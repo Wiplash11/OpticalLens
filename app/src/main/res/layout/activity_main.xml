@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/container"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/black">
+
+    <androidx.camera.view.PreviewView
+        android:id="@+id/previewView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:scaleType="fillCenter" />
+
+    <com.optik.app.ui.OverlayView
+        android:id="@+id/overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Agent status chips (tap to switch an agent on/off) -->
+    <LinearLayout
+        android:id="@+id/agentBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="44dp"
+        android:orientation="horizontal"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <TextView android:id="@+id/chipFocus" style="@style/Chip" android:text="Fokus" app:drawableStartCompat="@drawable/dot" />
+        <TextView android:id="@+id/chipLight" style="@style/Chip" android:text="Licht" app:drawableStartCompat="@drawable/dot" />
+        <TextView android:id="@+id/chipSharp" style="@style/Chip" android:text="Schärfe" app:drawableStartCompat="@drawable/dot"
+            android:layout_marginEnd="0dp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/statusText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_chip"
+        android:paddingStart="12dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="4dp"
+        android:text="Agenten aktiv"
+        android:textColor="@color/white"
+        android:textSize="12sp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/agentBar" />
+
+    <!-- Rechte Seite: zwei Modi (Licht, Objekte) -->
+    <LinearLayout
+        android:id="@+id/sideMenu"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="10dp"
+        android:orientation="vertical"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0.42">
+
+        <!-- Modus oben: Licht automatisch anpassen (an/aus) -->
+        <TextView
+            android:id="@+id/btnLight"
+            style="@style/SideButton"
+            android:text="@string/side_light_on"
+            app:drawableTopCompat="@drawable/ic_sun" />
+
+        <!-- Modus unten: Personen und Autos anzeigen oder ausblenden (lange drücken = Auswahl) -->
+        <TextView
+            android:id="@+id/btnObjects"
+            style="@style/SideButton"
+            android:layout_marginTop="10dp"
+            android:text="@string/side_objects_show"
+            app:drawableTopCompat="@drawable/ic_erase" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/removalPanel"
+        android:layout_width="252dp"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/sideMenu"
+        app:layout_constraintEnd_toStartOf="@id/sideMenu"
+        app:layout_constraintTop_toTopOf="@id/sideMenu">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/panel_title"
+            android:textColor="@color/accent"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp">
+            <TextView android:id="@+id/tPersons" style="@style/Toggle" android:text="Personen" />
+            <TextView android:id="@+id/tCars" style="@style/Toggle" android:text="Autos" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+            <TextView android:id="@+id/tBuses" style="@style/Toggle" android:text="Busse &amp; LKW" />
+            <TextView android:id="@+id/tMotorbikes" style="@style/Toggle" android:text="Motorräder" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+            <TextView android:id="@+id/tBikes" style="@style/Toggle" android:text="Fahrräder" />
+            <TextView android:id="@+id/tAnimals" style="@style/Toggle" android:text="Tiere" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/micButton"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_mic"
+            android:drawablePadding="8dp"
+            android:gravity="center"
+            android:text="@string/mic_idle"
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:drawableStartCompat="@drawable/ic_mic" />
+
+        <TextView
+            android:id="@+id/voiceText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/voice_hint"
+            android:textColor="#B3FFFFFF"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/detectText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="@color/agent_on"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Zoom -->
+    <TextView
+        android:id="@+id/zoomLabel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="6dp"
+        android:shadowColor="#CC000000"
+        android:shadowRadius="6"
+        android:text="1.0×"
+        android:textColor="@color/accent"
+        android:textSize="22sp"
+        android:textStyle="bold"
+        app:layout_constraintBottom_toTopOf="@id/zoomSlider"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <com.google.android.material.slider.Slider
+        android:id="@+id/zoomSlider"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="32dp"
+        android:layout_marginEnd="32dp"
+        android:valueFrom="0"
+        android:valueTo="1"
+        android:value="0"
+        app:labelBehavior="gone"
+        app:thumbColor="@color/accent"
+        app:trackColorActive="@color/accent"
+        app:trackColorInactive="#66FFFFFF"
+        app:haloColor="#33FFC94A"
+        app:layout_constraintBottom_toTopOf="@id/zoomPresets"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <LinearLayout
+        android:id="@+id/zoomPresets"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="20dp"
+        android:orientation="horizontal"
+        app:layout_constraintBottom_toTopOf="@id/shutter"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <!-- Bottom controls -->
+    <ImageView
+        android:id="@+id/thumbnail"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:background="@drawable/bg_round_button"
+        android:clipToOutline="true"
+        android:contentDescription="@string/last_photo"
+        android:scaleType="centerCrop"
+        app:layout_constraintBottom_toBottomOf="@id/shutter"
+        app:layout_constraintEnd_toStartOf="@id/shutter"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="@id/shutter" />
+
+    <ImageButton
+        android:id="@+id/shutter"
+        android:layout_width="80dp"
+        android:layout_height="80dp"
+        android:layout_marginBottom="40dp"
+        android:background="@drawable/bg_shutter"
+        android:contentDescription="@string/shutter"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <ImageButton
+        android:id="@+id/gridButton"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:background="@drawable/bg_round_button"
+        android:contentDescription="@string/grid"
+        android:src="@drawable/ic_grid"
+        app:layout_constraintBottom_toBottomOf="@id/shutter"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@id/shutter"
+        app:layout_constraintTop_toTopOf="@id/shutter" />
+
+</androidx.constraintlayout.widget.ConstraintLayout>
