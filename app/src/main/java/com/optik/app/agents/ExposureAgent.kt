@@ -1,11 +1,14 @@
 package com.optik.app.agents
 
 import androidx.camera.core.Camera
+import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /**
  * Light agent: keeps the subject correctly exposed on top of the camera's own auto exposure.
- * Too dark -> raises exposure compensation step by step; too bright or blown highlights -> lowers it.
+ * Too dark -> raises exposure compensation; too bright or blown highlights -> lowers it. The further
+ * off, the bigger the step. A dark subject in front of a bright sky is not darkened any more:
+ * [ToneAgent] balances the rest in the finished photo.
  * Uses hysteresis and a cool-down so the picture never "pumps".
  */
 class ExposureAgent(private val camera: Camera) {
@@ -20,11 +23,16 @@ class ExposureAgent(private val camera: Camera) {
     var currentEv = 0f
         private set
 
+    /** After a zoom the picture shows something else: judge it afresh. */
+    fun onZoomChanged() {
+        smoothed = -1f
+    }
+
     private var smoothed = -1f
     private var lastChangeMs = 0L
 
     fun onFrame(s: FrameStats) {
-        smoothed = if (smoothed < 0) s.brightness else smoothed * 0.8f + s.brightness * 0.2f
+        smoothed = if (smoothed < 0) s.brightness else smoothed * 0.6f + s.brightness * 0.4f
         if (!enabled) return
         val state = camera.cameraInfo.exposureState
         if (!state.isExposureCompensationSupported) return
@@ -34,16 +42,16 @@ class ExposureAgent(private val camera: Camera) {
         val range = state.exposureCompensationRange
         val step = state.exposureCompensationStep.toFloat()
 
+        val ev = correction(smoothed, s.highlightClip)
         var target = idx
-        when {
-            // Too bright or highlights blowing out -> darker
-            smoothed > HIGH || s.highlightClip > 0.08f -> target = idx - 1
-            // Too dark, and brightening won't blow highlights -> brighter
-            smoothed < LOW && s.highlightClip < 0.03f -> target = idx + 1
+        if (ev != 0f && step > 0f) {
+            val n = (ev / step).roundToInt()
+            target = idx + if (n != 0) n else if (ev > 0) 1 else -1
         }
         target = target.coerceIn(range.lower, range.upper)
         if (target != idx) {
             lastChangeMs = s.timestampMs
+            smoothed = -1f // the next measurement already shows the new exposure
             setIndex(target)
         }
         currentEv = target * step
@@ -67,6 +75,18 @@ class ExposureAgent(private val camera: Camera) {
     }
 
     companion object {
+        /** Wanted change in EV for the measured [brightness] (0..1) and share of blown-out pixels; 0 = fine. */
+        fun correction(brightness: Float, clip: Float): Float {
+            val error = 2.2f * ln(TARGET / brightness.coerceAtLeast(0.02f)) / ln(2f)
+            return when {
+                brightness > HIGH -> (error * 0.6f).coerceIn(-1f, -0.1f)
+                clip > 0.25f || (clip > 0.08f && brightness >= LOW) -> -0.34f
+                brightness < LOW && clip < 0.12f -> (error * 0.6f).coerceIn(0.1f, 1f)
+                else -> 0f
+            }
+        }
+
+        private const val TARGET = 0.47f
         private const val LOW = 0.36f
         private const val HIGH = 0.62f
         private const val COOLDOWN_MS = 450L

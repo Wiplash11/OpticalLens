@@ -40,7 +40,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.lifecycleScope
-import com.optik.app.agents.DetailAgent
+import com.optik.app.agents.CameraLens
 import com.optik.app.agents.ExposureAgent
 import com.optik.app.agents.FocusAgent
 import com.optik.app.agents.FrameAnalyzer
@@ -54,6 +54,7 @@ import com.optik.app.removal.RemovalTarget
 import com.optik.app.removal.VoiceCommand
 import com.optik.app.agents.SharpenAgent
 import com.optik.app.databinding.ActivityMainBinding
+import com.optik.app.ui.LiveSharpness
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -83,7 +84,7 @@ class MainActivity : AppCompatActivity() {
     private var imageCapture: ImageCapture? = null
     private var focusAgent: FocusAgent? = null
     private var exposureAgent: ExposureAgent? = null
-    private var sharpenEnabled = true
+    private val aiQueue by lazy { AiQueue(this) }
 
     private val analyzer = FrameAnalyzer { stats -> runOnUiThread { onFrame(stats) } }
     private var lastStats: FrameStats? = null
@@ -145,8 +146,15 @@ class MainActivity : AppCompatActivity() {
         setupControls()
         // TextureView mode: the live picture can be enlarged beyond the camera zoom.
         b.previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        LiveSharpness.apply(b.previewView, totalZoom)
         setupRemoval()
         setupOrientation()
+        // Photos the AI could not finish last time. Only on a fresh start: while the process lives,
+        // its own jobs are still running.
+        if (!resumedQueue) {
+            resumedQueue = true
+            aiQueue.waiting().forEach { enhanceInBackground(it) }
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera()
         } else {
@@ -212,9 +220,9 @@ class MainActivity : AppCompatActivity() {
             camera = cam
             imageCapture = capture
             capture.targetRotation = deviceRotation
-            focusAgent = FocusAgent(cam) { nx, ny ->
+            focusAgent = FocusAgent(CameraLens(cam) { nx, ny ->
                 b.previewView.meteringPointFactory.createPoint(nx * b.previewView.width, ny * b.previewView.height)
-            }
+            })
             exposureAgent = ExposureAgent(cam)
             observeZoom(cam)
             refreshChips()
@@ -288,9 +296,12 @@ class MainActivity : AppCompatActivity() {
         cam.cameraControl.setZoomRatio(totalZoom.coerceAtMost(cameraMaxZoom))
         b.previewView.scaleX = aiZoom
         b.previewView.scaleY = aiZoom
-        if (abs(totalZoom - lastZoom) > 0.15f * lastZoom) {
+        analyzer.visible = 1f / aiZoom
+        LiveSharpness.apply(b.previewView, totalZoom)
+        if (abs(totalZoom - lastZoom) > 0.01f * lastZoom) {
             lastZoom = totalZoom
             focusAgent?.onZoomChanged()
+            exposureAgent?.onZoomChanged()
         }
         showZoom()
     }
@@ -378,12 +389,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         b.chipFocus.setOnClickListener {
-            focusAgent?.let { it.enabled = !it.enabled }; refreshChips()
+            // Focus is always on; a tap makes the agent focus again at once.
+            focusAgent?.onZoomChanged(); refreshChips()
         }
         b.chipLight.setOnClickListener { toggleAutoLight() }
-        b.chipSharp.setOnClickListener {
-            sharpenEnabled = !sharpenEnabled; refreshChips()
-        }
+        b.chipSharp.setOnClickListener { showAi("KI-Schärfe ist immer an") }
     }
 
     // ---------------------------------------------------------------- agents loop
@@ -419,7 +429,7 @@ class MainActivity : AppCompatActivity() {
         val fa = focusAgent
         val ea = exposureAgent
         setChip(b.chipFocus, fa?.label() ?: "Fokus", when {
-            fa == null || !fa.enabled -> R.color.agent_off
+            fa == null -> R.color.agent_off
             fa.state == FocusAgent.State.SHARP -> R.color.agent_on
             else -> R.color.agent_busy
         })
@@ -429,8 +439,7 @@ class MainActivity : AppCompatActivity() {
             else -> R.color.agent_on
         })
         val pct = ((fa?.sharpnessRatio ?: 0f) * 100).toInt()
-        setChip(b.chipSharp, if (sharpenEnabled) "KI-Schärfe $pct%" else "KI-Schärfe aus",
-            if (sharpenEnabled) R.color.agent_on else R.color.agent_off)
+        setChip(b.chipSharp, "KI-Schärfe $pct%", R.color.agent_on)
     }
 
     private fun setChip(v: TextView, text: String, colorRes: Int) {
@@ -451,10 +460,8 @@ class MainActivity : AppCompatActivity() {
             val shots = mutableListOf<File>()
             try {
                 // 1. Focus agent: lock focus on the subject right before the shot.
-                if (focusAgent?.enabled == true) {
-                    b.statusText.text = "Stellt scharf …"
-                    focusAgent?.focusForCapture()
-                }
+                b.statusText.text = "Stellt scharf …"
+                focusAgent?.focusForCapture()
 
                 // 2. Wait (max 0.8 s) for a steady moment: no hand shake, focus close to the best seen.
                 b.statusText.text = "Wartet auf ruhigen Moment …"
@@ -472,27 +479,25 @@ class MainActivity : AppCompatActivity() {
                 // Sharpness is the core: with the agent on, there is always a short series and the
                 // sharpest frame wins (more frames when blur is likely).
                 val count = when {
-                    !sharpenEnabled -> 1
+                    lastZoom >= 10f || aiZoom > 1.01f -> 7
                     risky -> 5
                     else -> 3
                 }
-                b.statusText.text = if (count > 1) "Serie: $count Bilder …" else "Aufnahme …"
+                b.statusText.text = "Serie: $count Bilder …"
                 repeat(count) { shots += shoot(capture) }
 
                 // 4. Keep the sharpest frame. The photo is in the gallery at once; the AI then
                 //    sharpens it in the background and replaces it, so the next shot can be taken.
                 val zoom = aiZoom
-                val needsAi = sharpenEnabled || zoom > 1.01f
                 val (uri, work) = withContext(Dispatchers.Default) {
-                    val best = if (shots.size > 1) shots.maxBy { SharpenAgent.score(it) } else shots.first()
+                    val best = if (shots.size > 1) shots.maxBy { SharpenAgent.score(it, zoom) } else shots.first()
                     val saved = if (zoom > 1.01f) saveSection(best, zoom) else PhotoSaver.publish(this@MainActivity, best)
-                    if (needsAi) shots.remove(best) // now belongs to the AI job
+                    shots.remove(best) // now belongs to the AI job
                     saved to best
                 }
                 lastPhoto = uri
                 showThumbnail(uri)
-                if (needsAi) enhanceInBackground(work, uri, zoom, upright = false)
-                else b.statusText.text = "Gespeichert"
+                enhanceInBackground(aiQueue.add(work, uri, zoom, upright = false, light = exposureAgent?.enabled ?: true))
             } catch (e: Exception) {
                 b.statusText.text = "Fehler: ${e.message}"
             } finally {
@@ -513,22 +518,26 @@ class MainActivity : AppCompatActivity() {
      * AI sharpening and AI zoom of a photo that is already in the gallery. Photos queue up one after
      * the other; if anything goes wrong the photo in the gallery simply stays as it was taken.
      */
-    private fun enhanceInBackground(file: File, uri: Uri, zoom: Float, upright: Boolean, doneText: String? = null) {
+    private fun enhanceInBackground(waiting: AiQueue.Job, doneText: String? = null) {
         val app = applicationContext
+        val queue = aiQueue
+        val uri = waiting.uri
         aiJobs++
         aiScope.launch {
             var ok = false
             try {
                 aiLock.withLock {
-                    val label = if (zoom > 1.01f) "KI-Zoom" else "KI schärft"
+                    val job = queue.started(waiting)
+                    val label = if (job.zoom > 1.01f) "KI-Zoom" else "KI schärft"
                     showAi("$label …")
-                    ok = PhotoSaver.enhance(app, file, uri, zoom, upright) { showAi("$label … $it %") }
+                    try {
+                        ok = PhotoSaver.enhance(app, job.file, uri, job.zoom, job.upright, job.light) { showAi("$label … $it %") }
+                    } finally { queue.done(job) }
                 }
             } catch (_: Throwable) {
             } finally {
-                file.delete()
                 runOnUiThread { aiJobs-- }
-                if (ok) showAi(doneText ?: "Fertig: Foto von der KI geschärft") else showAi("KI-Schärfen nicht möglich, Foto ist gespeichert")
+                if (ok) showAi(doneText ?: "Fertig: Foto geschärft, Licht angepasst") else showAi("KI-Schärfen nicht möglich, Foto ist gespeichert")
                 withContext(Dispatchers.Main) { if (ok && !isDestroyed && lastPhoto == uri) showThumbnail(uri) }
             }
         }
@@ -747,10 +756,8 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val shots = mutableListOf<File>()
             try {
-                if (focusAgent?.enabled == true) {
-                    b.statusText.text = "Stellt scharf …"
-                    focusAgent?.focusForCapture()
-                }
+                b.statusText.text = "Stellt scharf …"
+                focusAgent?.focusForCapture()
                 val count = REMOVAL_FRAMES
                 for (i in 0 until count) {
                     b.statusText.text = "Entfernen: ruhig halten … ${i + 1}/$count"
@@ -790,10 +797,9 @@ class MainActivity : AppCompatActivity() {
                     else -> "Entfernt: $pctFrames % echt, $pctPaint % von KI gemalt"
                 }
                 aiTextUntil = System.currentTimeMillis() + 5000
-                if (sharpenEnabled || zoom > 1.01f) {
-                    // The section was already cut out, the AI only has to redraw it in full size.
-                    enhanceInBackground(result.third, result.first, 1f, upright = true, doneText = b.statusText.text.toString())
-                } else result.third.delete()
+                // The section was already cut out, the AI only has to redraw it in full size.
+                val job = aiQueue.add(result.third, result.first, 1f, upright = true, light = exposureAgent?.enabled ?: true)
+                enhanceInBackground(job, doneText = b.statusText.text.toString())
             } catch (oom: OutOfMemoryError) {
                 b.statusText.text = "Zu wenig Speicher zum Entfernen"
             } catch (e: Exception) {
@@ -818,5 +824,6 @@ class MainActivity : AppCompatActivity() {
         /** AI work goes on when the screen is left; one photo at a time because of memory. */
         private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private val aiLock = Mutex()
+        private var resumedQueue = false
     }
 }

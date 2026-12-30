@@ -78,6 +78,7 @@ class DetailAgentTest {
             val r = agent.enhance(p, w, h, 120_000)
             println("${f.name}: softness ${r.softness} work ${r.workWidth}x${r.workHeight} ${System.currentTimeMillis() - t} ms " +
                 floatArrayOf(1.5f, 2f, 3f, 4f, 6f).joinToString { "%.3f".format(DetailAgent.lostDetail(p, it)) })
+            if ("licht" in f.name) println("${f.name}: balanced ${ToneAgent.balance(r.pixels)}")
             File(dir, f.name.replace("in_", "out_")).outputStream().use {
                 toBitmap(r.pixels).compress(Bitmap.CompressFormat.PNG, 100, it)
             }

@@ -9,10 +9,11 @@ OPTIKKI ist ein eigenständiges System und hat nichts mit TACVISOR zu tun.
 
 Egal ob das Handy **hochkant oder quer** gehalten wird: Die Agenten sorgen dafür, dass alles im Bild gut zu erkennen ist und nichts verschwommen ist.
 
-1. **Fokus-Agent** misst bei jedem Vorschaubild die Schärfe und stellt von selbst neu scharf, sobald das Bild weich wird (Motiv bewegt, Zoom geändert, Szene gewechselt). Tippen setzt den Fokuspunkt.
+1. **Fokus-Agent** (immer an): stellt neu scharf, sobald das Bild weich wird oder die Szene wechselt. Beim Zoomen folgt der Autofokus frei mit; sobald der Zoom ruht, wird nach 0.25 s noch einmal genau scharfgestellt. Tippen setzt den Fokuspunkt.
+   Ab Android 13 wird auch das **Live-Bild** geschärft, bei starkem Zoom stärker.
 2. Vor dem Auslösen: Fokus fixieren und auf einen ruhigen Moment warten (kein Verwackeln).
-3. **Serie**: Es werden immer 3 Bilder gemacht, bei Risiko (starker Zoom, wenig Licht, Bewegung) 5. Das schärfste wird behalten.
-4. **KI-Schärfe**: Das Foto liegt sofort in der Galerie. Danach zeichnet ein neuronales Netz (Real-ESRGAN `realesr-general-x4v3`, 4.9 MB, BSD-3-Clause, in der App) unscharfe Stellen scharf nach und ersetzt das Foto. Schon scharfe Stellen bleiben überwiegend original. Man kann währenddessen weiter fotografieren.
+3. **Serie**: Es werden immer 3 Bilder gemacht, bei Risiko (Zoom, wenig Licht, Bewegung) 5, bei sehr starkem Zoom 7. Das schärfste wird behalten.
+4. **KI-Schärfe**: Das Foto liegt sofort in der Galerie. Danach zeichnet ein neuronales Netz (Real-ESRGAN `realesr-general-x4v3`, 4.9 MB, BSD-3-Clause, in der App) unscharfe Stellen scharf nach und ersetzt das Foto. Schon scharfe Stellen bleiben überwiegend original. Man kann währenddessen weiter fotografieren. Beendet Android die App vorher, holt sie das Schärfen beim nächsten Start nach.
 5. **Hoch- und Querformat**: Die App erkennt, wie das Handy gehalten wird, speichert das Foto richtig herum und dreht die Tasten mit.
 
 ## Rechte Seite: zwei Modi
@@ -27,7 +28,7 @@ Egal ob das Handy **hochkant oder quer** gehalten wird: Die Agenten sorgen dafü
 | Agent | Was er tut |
 |---|---|
 | **KI-Zoom** | Bis zum Maximum zoomt die Kamera selbst. Danach vergrössert die KI bis zu 4× weiter und zeichnet den Ausschnitt beim Foto scharf nach. Regler, zwei Finger oder Schnelltasten. |
-| **Licht-Agent** | Zu dunkel: hellt schrittweise auf. Zu hell oder ausgefressene Lichter: dunkelt ab. Mit Abklingzeit, damit das Bild nicht „pumpt“. |
+| **Licht-Agent** | Passt die Belichtung laufend an: je weiter daneben, desto grösser der Schritt. Danach gleicht er das fertige Foto aus (dunkle Personen vor hellem Himmel, zu dunkle oder zu helle Bilder). Rein weisse oder schwarze Stellen lassen sich nicht zurückholen. |
 
 ### Objekte ausblenden im Detail (KI-Agent „Leerfegen“)
 
@@ -53,7 +54,7 @@ Alles läuft offline. Die Spracherkennung nutzt die Offline-Erkennung des Handys
 - Ergebnis im Leerfegen-Modus hat ca. 5 MP (Speicher: 7 Bilder gleichzeitig). Dauer auf einem aktuellen Handy etwa 10–30 Sekunden.
 - Die App wird durch das LaMa-Modell ca. 250 MB gross und läuft nur auf 64-Bit-Handys (arm64).
 
-Oben in der App zeigen drei Anzeigen den Zustand der Agenten (grün = gut, gelb = arbeitet, grau = aus). Antippen schaltet einen Agenten ein oder aus.
+Oben in der App zeigen drei Anzeigen den Zustand der Agenten (grün = gut, gelb = arbeitet, grau = aus). Fokus und KI-Schärfe sind immer an; das Licht lässt sich ein- und ausschalten.
 
 Fotos landen in der Galerie unter `Bilder/OPTIKKI`, mit den Original-EXIF-Daten der Kamera.
 
@@ -73,6 +74,9 @@ app/src/main/java/com/optik/app/
   PhotoSaver.kt          Speichern in die Galerie, EXIF übernehmen
   agents/FrameAnalyzer.kt   Live-Messung: Helligkeit, Clipping, Schärfe, Bewegung
   agents/FocusAgent.kt      Automatisches Nachfokussieren
+  AiQueue.kt             Fotos, die noch auf die KI warten
+  ui/LiveSharpness.kt    Schärfung des Live-Bilds
+  agents/ToneAgent.kt       Licht im fertigen Foto ausgleichen
   agents/ExposureAgent.kt   Automatische Belichtungskorrektur
   agents/DetailAgent.kt     KI-Schärfe und KI-Zoom (Real-ESRGAN über ONNX Runtime)
   agents/SharpenAgent.kt    Serienauswahl, Klarheit, Ersatzfilter ohne KI-Modell

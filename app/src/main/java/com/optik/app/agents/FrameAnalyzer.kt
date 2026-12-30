@@ -32,6 +32,9 @@ class FrameAnalyzer(private val onStats: (FrameStats) -> Unit) : ImageAnalysis.A
     @Volatile var regionCenterX = 0.5f
     @Volatile var regionCenterY = 0.5f
 
+    /** Visible share of the width/height: with AI zoom only the centre counts for sharpness and light. */
+    @Volatile var visible = 1f
+
     /** Optional extra work on the live frame (object detection preview); runs before the frame is closed. */
     @Volatile var frameHook: ((ImageProxy) -> Unit)? = null
 
@@ -56,9 +59,10 @@ class FrameAnalyzer(private val onStats: (FrameStats) -> Unit) : ImageAnalysis.A
             val w = image.width
             val h = image.height
 
-            // --- Metering region (40% of the frame around the focus point) ---
-            val rw = (w * 0.4f).toInt()
-            val rh = (h * 0.4f).toInt()
+            // --- Metering region (40% of the visible frame around the focus point) ---
+            val shown = visible
+            val rw = (w * 0.4f * shown).toInt()
+            val rh = (h * 0.4f * shown).toInt()
             val (ix, iy) = toImage(regionCenterX, regionCenterY, image.imageInfo.rotationDegrees)
             val cx = (ix * w).toInt().coerceIn(rw / 2 + 1, w - rw / 2 - 2)
             val cy = (iy * h).toInt().coerceIn(rh / 2 + 1, h - rh / 2 - 2)
@@ -97,9 +101,9 @@ class FrameAnalyzer(private val onStats: (FrameStats) -> Unit) : ImageAnalysis.A
             var fullN = 0
             val grid = FloatArray(gridW * gridH)
             for (gy in 0 until gridH) {
-                val sy = (gy * h + h / 2) / gridH
+                val sy = (h * (0.5f + ((gy + 0.5f) / gridH - 0.5f) * shown)).toInt()
                 for (gx in 0 until gridW) {
-                    val sx = (gx * w + w / 2) / gridW
+                    val sx = (w * (0.5f + ((gx + 0.5f) / gridW - 0.5f) * shown)).toInt()
                     val v = px(sx, sy)
                     grid[gy * gridW + gx] = v / 255f
                     fullSum += v; fullN++

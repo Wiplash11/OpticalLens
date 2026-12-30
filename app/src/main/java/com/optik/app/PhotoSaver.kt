@@ -10,6 +10,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.optik.app.agents.DetailAgent
 import com.optik.app.agents.Pixels
 import com.optik.app.agents.SharpenAgent
+import com.optik.app.agents.ToneAgent
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -90,10 +91,10 @@ object PhotoSaver {
     }
 
     /**
-     * Lets the AI redraw [file] (its centre when [zoom] > 1) and replaces the gallery photo [uri].
+     * Lets the AI redraw [file] (its centre when [zoom] > 1), balances the light and replaces the gallery photo [uri].
      * Without the AI model the classic filter is used. Returns false if the photo was left as it is.
      */
-    fun enhance(context: Context, file: File, uri: Uri, zoom: Float, upright: Boolean, progress: (Int) -> Unit): Boolean {
+    fun enhance(context: Context, file: File, uri: Uri, zoom: Float, upright: Boolean, light: Boolean, progress: (Int) -> Unit): Boolean {
         var bmp = decodeCentre(file, zoom)
         val out = File(context.cacheDir, "ai_${System.nanoTime()}.jpg")
         try {
@@ -111,6 +112,7 @@ object PhotoSaver {
                 bmp.getPixels(src.data, 0, bmp.width, 0, 0, bmp.width, bmp.height)
                 bmp.recycle()
                 val r = agent.enhance(src, w, h, AI_BUDGET_MS, progress).pixels
+                if (light) ToneAgent.balance(r)
                 bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 bmp.setPixels(r.data, 0, w, 0, 0, w, h)
                 SharpenAgent.process(bmp, clarityOnly = true)
@@ -119,6 +121,11 @@ object PhotoSaver {
                 bmp.recycle()
                 bmp = big
                 SharpenAgent.process(bmp)
+                if (light) {
+                    val p = Pixels(w, h, IntArray(w * h))
+                    bmp.getPixels(p.data, 0, w, 0, 0, w, h)
+                    if (ToneAgent.balance(p)) bmp.setPixels(p.data, 0, w, 0, 0, w, h)
+                }
             }
             writeJpeg(bmp, file, out, upright)
             context.contentResolver.openOutputStream(uri, "wt")?.use { os -> out.inputStream().use { it.copyTo(os) } }

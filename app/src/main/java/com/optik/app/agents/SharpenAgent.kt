@@ -23,22 +23,22 @@ object SharpenAgent {
     data class Result(val bitmap: Bitmap, val softness: Float, val amount: Float, val clarity: Float)
 
     /** Quick sharpness score of a JPEG on a downscaled copy; used to pick the best burst frame. */
-    fun score(file: File): Float {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+    fun score(file: File, zoom: Float = 1f): Float {
+        val opts = BitmapFactory.Options().apply { inSampleSize = if (zoom > 1.5f) 2 else 4 }
         val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return 0f
-        val s = laplacianStats(bmp).first
+        val s = laplacianStats(bmp, 0.5f / zoom).first
         bmp.recycle()
         return s
     }
 
-    /** Returns (variance of Laplacian, stddev of luma) on a centre crop. */
-    private fun laplacianStats(bmp: Bitmap): Pair<Float, Float> {
+    /** Returns (variance of Laplacian, stddev of luma) on a centre crop ([share] of width and height). */
+    private fun laplacianStats(bmp: Bitmap, share: Float = 0.5f): Pair<Float, Float> {
         val w = bmp.width
         val h = bmp.height
-        val x0 = w / 4
-        val y0 = h / 4
-        val cw = w / 2
-        val ch = h / 2
+        val cw = (w * share).toInt()
+        val ch = (h * share).toInt()
+        val x0 = (w - cw) / 2
+        val y0 = (h - ch) / 2
         val px = IntArray(cw * ch)
         bmp.getPixels(px, 0, cw, x0, y0, cw, ch)
         val y = IntArray(px.size) { luma(px[it]) }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.optikki.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         // Only 64-bit ARM (every phone of the last years): keeps the APK smaller with the AI libraries.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
